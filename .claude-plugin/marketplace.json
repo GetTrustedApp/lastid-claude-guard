@@ -1,0 +1,18 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "lastid-claude-guard",
+  "description": "Identity-gated AI safety — require verifiable credential presentation before Claude Code executes dangerous operations",
+  "owner": {
+    "name": "LastID",
+    "email": "team@lastid.co"
+  },
+  "plugins": [
+    {
+      "name": "lastid-claude-guard",
+      "description": "Gate destructive AI operations behind LastID verifiable credential presentation. Detects dangerous tool calls (credential access, destructive commands, exfiltration, social engineering) and requires DID-based identity verification before proceeding.",
+      "category": "security",
+      "source": "./plugins/lastid-claude-guard",
+      "homepage": "https://lastid.co"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "lastid-claude-guard",
+  "description": "Gate destructive AI operations behind LastID verifiable credential presentation. Detects dangerous tool calls and requires DID-based identity verification before proceeding.",
+  "version": "0.1.0",
+  "author": {
+    "name": "LastID",
+    "url": "https://lastid.co"
+  },
+  "category": "security",
+  "keywords": ["security", "identity", "verifiable-credentials", "hooks", "did", "verification"],
+  "repository": "https://github.com/GetTrustedApp/lastid-claude-guard",
+  "license": "Apache-2.0",
+  "homepage": "https://lastid.co"
+}
