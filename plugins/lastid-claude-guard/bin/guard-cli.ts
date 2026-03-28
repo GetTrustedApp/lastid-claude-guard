@@ -103,7 +103,7 @@ async function main() {
       }, null, 2))
 
       // QR code — openid4vp:// URI for wallet scanning
-      console.log('\n--- Scan this QR code with LastID app ---\n')
+      console.log('\n--- Scan this QR code with LastID app (single-use — expires, cannot be reused) ---\n')
       const qr = await import('qrcode-terminal')
       await new Promise<void>(resolve => {
         qr.generate(req.requestUri, { small: true }, (code: string) => {

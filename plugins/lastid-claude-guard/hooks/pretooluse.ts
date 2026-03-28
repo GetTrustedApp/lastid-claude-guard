@@ -19,27 +19,8 @@ import { loadState, saveState, pruneState, toolSignature } from './lib/state'
 import { classify } from './lib/threat-classifier'
 import {
   createVerificationRequest,
-  pollVerificationStatus,
-  waitForCompletion,
   toDeepLink,
 } from './lib/challenge-client'
-
-
-/**
- * Decode subject DID from SD-JWT presentation.
- * The server already verified signatures — we just extract the `sub` claim.
- */
-function decodeSubjectDid(presentation: string): string | null {
-  try {
-    const firstJwt = presentation.split('~')[0]
-    const payload = JSON.parse(
-      Buffer.from(firstJwt.split('.')[1], 'base64url').toString('utf8')
-    )
-    return payload.sub ?? null
-  } catch {
-    return null
-  }
-}
 
 interface HookInput {
   tool_name: string
@@ -162,11 +143,13 @@ async function main(): Promise<void> {
             const reason = [
               `[LastID Guard] Sensitive data detected (${rule.category}: ${rule.name}). Identity verification required.`,
               ``,
-              `Run these commands in order:`,
-              `1. bun ${cliPath} request   — creates a verification challenge, returns a deepLink and requestId`,
+              `Run these commands in order (a FRESH challenge is required every time — never reuse a previous one):`,
+              `1. bun ${cliPath} request   — creates a NEW verification challenge, returns a deepLink and requestId`,
               `2. Send the deepLink to the user via the reply tool (chat_id: ${chatId})`,
               `3. bun ${cliPath} verify-complete <requestId>   — waits for the user to verify, confirms DID matches, creates a verified session`,
               `4. Retry sending the EXACT SAME message that was just blocked — same text, nothing removed, nothing redacted. The verified session will allow it through.`,
+              ``,
+              `IMPORTANT: Do NOT reuse a deepLink or requestId from a previous attempt. Each verification is single-use and expires. Always run step 1 first to create a fresh one.`,
             ].join('\n')
             const result: HookOutput = {
               hookSpecificOutput: {
@@ -212,92 +195,40 @@ async function main(): Promise<void> {
 
     const sig = toolSignature(input.tool_name, input.tool_input)
 
-    // Check for a completed verification for this exact operation
-    const completed = state.completed[sig]
-    if (completed && completed.verificationStatus === 'match') {
-      // Valid verification exists — allow and consume it
+    // Check for a DID-verified session (set by verify-complete CLI).
+    // This is the primary allow path after the deny→send link→verify→retry flow.
+    const vs = state.verifiedSession
+    if (vs && vs.subjectDid === config.registeredDid &&
+        (Date.now() - vs.verifiedAt) < config.challengeTtlSeconds * 1000) {
+      // Verified session is active — allow and clean up any stale pending for this sig
+      delete state.pending[sig]
       delete state.completed[sig]
       saveState(state)
       console.log(JSON.stringify({}))
       return
     }
 
-    // Check if there's a pending request — poll it quick
-    const pending = state.pending[sig]
-    if (pending && pending.expiresAt > Date.now()) {
-      try {
-        // Quick poll first — maybe already verified
-        const quickCheck = await pollVerificationStatus(pending.requestId, config)
-
-        if (quickCheck.state === 'fulfilled' && quickCheck.presentation) {
-          const subjectDid = decodeSubjectDid(quickCheck.presentation)
-          if (subjectDid && subjectDid === config.registeredDid) {
-            delete state.pending[sig]
-            state.verifiedSession = {
-              subjectDid,
-              verifiedAt: Date.now(),
-              channelPrefix: CHANNEL_KEYWORDS.find(kw => input.tool_name.toLowerCase().includes(kw)) ?? '',
-            }
-            saveState(state)
-            console.log(JSON.stringify({})) // ALLOW
-            return
-          }
-          // DID mismatch
-          delete state.pending[sig]
-          saveState(state)
-          const result: HookOutput = {
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: `[LastID Guard] DID mismatch. Expected ${config.registeredDid}, got ${subjectDid ?? 'unknown'}. Operation denied — wrong identity.`,
-            },
-          }
-          console.log(JSON.stringify(result))
-          return
-        }
-
-        if (quickCheck.state === 'pending') {
-          // Not yet verified — BLOCK and wait via WebSocket (up to ~90s)
-          // This holds the hook open until the user taps the link
-          const result = await waitForCompletion(pending.requestId, config)
-
-          if (result.state === 'fulfilled' && result.presentation) {
-            const subjectDid = decodeSubjectDid(result.presentation)
-            if (subjectDid && subjectDid === config.registeredDid) {
-              delete state.pending[sig]
-              state.verifiedSession = {
-                subjectDid,
-                verifiedAt: Date.now(),
-                channelPrefix: CHANNEL_KEYWORDS.find(kw => input.tool_name.toLowerCase().includes(kw)) ?? '',
-              }
-              saveState(state)
-              console.log(JSON.stringify({})) // ALLOW — verified while waiting
-              return
-            }
-          }
-
-          // Timed out or wrong DID — deny
-          delete state.pending[sig]
-          saveState(state)
-          const denyResult: HookOutput = {
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: `[LastID Guard] Verification timed out or failed. Ask the user to tap the verification link again: ${pending.deepLink}`,
-            },
-          }
-          console.log(JSON.stringify(denyResult))
-          return
-        }
-      } catch {
-        // Poll/wait failed — fall through to create new request
-      }
-
-      // Expired or failed — clean up
-      delete state.pending[sig]
+    // Check for a completed verification for this exact operation
+    const completed = state.completed[sig]
+    if (completed && completed.verificationStatus === 'match') {
+      // Valid verification exists — allow and consume it (single-use)
+      delete state.completed[sig]
+      saveState(state)
+      console.log(JSON.stringify({}))
+      return
     }
 
-    // Create a new verification request via SDK
+    // --- IMPORTANT: Never reuse a previous verification request. ---
+    // Verification challenges are single-use and time-bound. A stale request
+    // may have expired server-side, been denied, or timed out. Trying to
+    // poll/reuse an old requestId can give misleading results.
+    // Always clean up any existing pending challenge and create a fresh one.
+    if (state.pending[sig]) {
+      delete state.pending[sig]
+      saveState(state)
+    }
+
+    // Create a FRESH verification request via SDK — never reuse old ones
     try {
       const request = await createVerificationRequest(config)
       const deepLink = toDeepLink(request.requestUri)
@@ -369,16 +300,19 @@ function formatChallengeMessage(
 
   if (chatId) {
     lines.push(
-      `The verification challenge is already created. Run these steps:`,
+      `A FRESH verification challenge has been created. Run these steps:`,
       `1. Send the verification link via reply tool — chat_id: ${chatId} — text: I need to verify your identity before I can do that. Tap here: ${deepLink}`,
       `2. bun ${cliPath} verify-complete <requestId> — waits for verification and creates a verified session`,
       `3. Retry the EXACT SAME operation. The verified session will allow it through.`,
+      ``,
+      `IMPORTANT: This challenge is single-use and will expire. If it fails or times out, a completely new challenge will be created on retry — never reuse an old deepLink or requestId.`,
     )
   } else {
     lines.push(
-      `Verification link: ${deepLink}`,
+      `Verification link (fresh — single-use): ${deepLink}`,
       `No chat configured — run /lastid:register to set up delivery.`,
       `After the user verifies, retry the EXACT SAME operation.`,
+      `If verification fails or expires, retry the operation — a new challenge will be created automatically.`,
     )
   }
 

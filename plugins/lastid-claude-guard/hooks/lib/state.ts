@@ -6,10 +6,17 @@
  * 2. On retry, check if the verification was completed and allow
  */
 
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'fs'
+import { readFileSync, writeFileSync, renameSync } from 'fs'
 import { createHash } from 'crypto'
 import { STATE_FILE, ensureDir } from './config'
 
+/**
+ * A pending verification challenge. SINGLE-USE ONLY.
+ * Each challenge is created fresh for every block event.
+ * Old/stale challenges are always deleted before creating a new one.
+ * Never reuse a requestId or deepLink from a previous attempt —
+ * they expire server-side and cannot be recycled.
+ */
 export interface PendingChallenge {
   requestId: string
   toolSignature: string
